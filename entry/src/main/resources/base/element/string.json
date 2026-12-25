@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "空间造物局"
+    },
+    {
+      "name": "module_desc",
+      "value": "交互式空间布置与方案编辑模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "空间造物局入口 Ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "空间造物局"
+    }
+  ]
+}
