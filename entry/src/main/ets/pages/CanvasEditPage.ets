@@ -57,6 +57,8 @@ struct CanvasEditPage {
   @State selectedKind: "item" | "room" | null = null;
   @State conflictTip: string = "";
   @State conflictHas: boolean = false;
+  /** 纯布局冲突（越界 / 重叠），仅用于保存拦截；操作类提示不置位 */
+  @State layoutConflict: boolean = false;
 
   /** 房间命名弹窗状态 */
   @State showRoomDialog: boolean = false;
@@ -127,7 +129,6 @@ struct CanvasEditPage {
     const next: Item = this.withItem(it, it.x, it.y, it.width, it.height, it.rotate);
     next.locked = !it.locked;
     this.applyList(this.itemList.map(i => i.id === next.id ? next : i));
-    this.persist();
   }
 
   /** 切换选中物件的水平翻转（左右镜像）；锁定物件禁止翻转 */
@@ -144,7 +145,6 @@ struct CanvasEditPage {
     const next: Item = this.withItem(it, it.x, it.y, it.width, it.height, it.rotate);
     next.flipX = !it.flipX;
     this.applyList(this.itemList.map(i => i.id === next.id ? next : i));
-    this.persist();
   }
 
   /** 逐字段复制物件并替换坐标 / 尺寸 / 旋转（ArkTS 不支持对象展开） */
@@ -189,6 +189,7 @@ struct CanvasEditPage {
       createTime: old.createTime,
       updateTime: old.updateTime
     };
+    this.refreshConflict();
   }
 
   private applyRooms(list: Room[]): void {
@@ -206,10 +207,11 @@ struct CanvasEditPage {
       createTime: old.createTime,
       updateTime: old.updateTime
     };
+    this.refreshConflict();
   }
 
-  /** 写回持久化存储并刷新冲突提示 */
-  private async persist(): Promise<void> {
+  /** 把当前内存中的方案写回持久化存储（仅“保存”动作调用，编辑过程不落盘） */
+  private async writeToStorage(): Promise<void> {
     if (!this.scheme) {
       return;
     }
@@ -232,17 +234,40 @@ struct CanvasEditPage {
       all.push(current);
     }
     await saveSchemes(all);
+  }
+
+  /** 点击“保存”：存在越界 / 重叠时拦截、不落盘；无冲突才写入存储。返回不被拦截 */
+  private async saveScheme(): Promise<void> {
+    if (!this.scheme) {
+      return;
+    }
     this.refreshConflict();
+    if (this.layoutConflict) {
+      AlertDialog.show({
+        message: `当前布局存在冲突（${this.conflictTip.replace("冲突：", "")}），请先把物件移回界内或消除重叠后再保存；也可以直接返回列表放弃本次修改。`,
+        primaryButton: {
+          value: "知道了",
+          action: () => {}
+        }
+      });
+      return;
+    }
+    await this.writeToStorage();
+    this.conflictTip = "布局正常，已保存";
+    this.conflictHas = false;
+    this.layoutConflict = false;
   }
 
   private refreshConflict(): void {
     if (!this.scheme) {
       this.conflictTip = "";
       this.conflictHas = false;
+      this.layoutConflict = false;
       return;
     }
     const report = buildConflictReport(this.scheme);
     this.conflictHas = report.hasConflict;
+    this.layoutConflict = report.hasConflict;
     if (!report.hasConflict) {
       this.conflictTip = "布局正常：无越界、无重叠";
     } else {
@@ -327,7 +352,6 @@ struct CanvasEditPage {
     this.applyList([...this.itemList, item]);
     this.selectedId = item.id;
     this.selectedKind = "item";
-    this.persist();
   }
 
   private onTapItem(id: string): void {
@@ -358,7 +382,6 @@ struct CanvasEditPage {
     this.applyList(this.itemList.filter(i => i.id !== this.selectedId));
     this.selectedId = null;
     this.selectedKind = null;
-    this.persist();
   }
 
   private deleteRoom(): void {
@@ -368,7 +391,6 @@ struct CanvasEditPage {
     this.applyRooms(this.roomList.filter(r => r.id !== this.selectedId));
     this.selectedId = null;
     this.selectedKind = null;
-    this.persist();
   }
 
   /** 二次确认后清空画布：移除全部物件与房间；物件清空前入撤销栈可撤销恢复，房间不可撤销 */
@@ -393,7 +415,6 @@ struct CanvasEditPage {
           this.applyRooms([]);
           this.selectedId = null;
           this.selectedKind = null;
-          this.persist();
         }
       }
     });
@@ -415,7 +436,6 @@ struct CanvasEditPage {
     historyManager.save(this.schemeId, this.itemList);
     const next: Item = this.withItem(it, it.x, it.y, it.width, it.height, normalizeAngle(it.rotate + delta));
     this.applyList(this.itemList.map(i => i.id === next.id ? next : i));
-    this.persist();
   }
 
   private scaleSelected(factor: number): void {
@@ -434,7 +454,6 @@ struct CanvasEditPage {
     historyManager.save(this.schemeId, this.itemList);
     const next: Item = scaledItem(it, factor, CANVAS_W, CANVAS_H);
     this.applyList(this.itemList.map(i => i.id === next.id ? next : i));
-    this.persist();
   }
 
   /** 把选中对象钳制回画布内 */
@@ -450,7 +469,6 @@ struct CanvasEditPage {
     historyManager.save(this.schemeId, this.itemList);
     const next: Item = clampItemToCanvas(it, CANVAS_W, CANVAS_H);
     this.applyList(this.itemList.map(i => i.id === next.id ? next : i));
-    this.persist();
   }
 
   /** 按比例缩放选中房间，尺寸不小于 ROOM_MIN、不超出画布 */
@@ -465,7 +483,6 @@ struct CanvasEditPage {
     const y: number = clamp(r.y, 0, Math.max(0, CANVAS_H - height));
     const next: Room = this.withRoom(r, x, y, width, height);
     this.applyRooms(this.roomList.map(room => room.id === r.id ? next : room));
-    this.persist();
   }
 
   /** 把选中房间钳制回画布内 */
@@ -478,7 +495,6 @@ struct CanvasEditPage {
     const y: number = clamp(r.y, 0, Math.max(0, CANVAS_H - r.height));
     const next: Room = this.withRoom(r, x, y, r.width, r.height);
     this.applyRooms(this.roomList.map(room => room.id === r.id ? next : room));
-    this.persist();
   }
 
   private onPanStart(id: string, x: number, y: number): void {
@@ -521,7 +537,6 @@ struct CanvasEditPage {
   private onPanEnd(): void {
     this.panActive = false;
     this.panStart.clear();
-    this.persist();
   }
 
   private onPinch(id: string, scale: number): void {
@@ -534,7 +549,6 @@ struct CanvasEditPage {
     }
     const next: Item = scaledItem(it, scale, CANVAS_W, CANVAS_H);
     this.applyList(this.itemList.map(i => i.id === id ? next : i));
-    this.persist();
   }
 
   private onRotate(id: string, angle: number): void {
@@ -547,7 +561,6 @@ struct CanvasEditPage {
     }
     const next: Item = this.withItem(it, it.x, it.y, it.width, it.height, normalizeAngle(it.rotate + angle * 0.2));
     this.applyList(this.itemList.map(i => i.id === id ? next : i));
-    this.persist();
   }
 
   /** 记录手柄拖拽起点；物件缩放入撤销栈，房间缩放保持与现有取舍一致 */
@@ -630,7 +643,6 @@ struct CanvasEditPage {
   private onResizeEnd(): void {
     this.resizeActive = false;
     this.resizeStart = null;
-    this.persist();
   }
 
   /** 打开新建房间命名弹窗 */
@@ -684,7 +696,6 @@ struct CanvasEditPage {
     this.showRoomDialog = false;
     this.roomDraft = "";
     this.roomNameError = "";
-    this.persist();
   }
 
   private doUndo(): void {
@@ -696,7 +707,6 @@ struct CanvasEditPage {
       this.applyList(res);
       this.selectedId = null;
       this.selectedKind = null;
-      this.persist();
     }
   }
 
@@ -709,7 +719,6 @@ struct CanvasEditPage {
       this.applyList(res);
       this.selectedId = null;
       this.selectedKind = null;
-      this.persist();
     }
   }
 
@@ -750,7 +759,7 @@ struct CanvasEditPage {
               .borderRadius(10)
               .backgroundColor('#2F6BFF')
               .fontColor('#FFFFFF')
-              .onClick(() => this.persist())
+              .onClick(() => this.saveScheme())
           }
           .width("100%")
           .margin({ bottom: 8 })

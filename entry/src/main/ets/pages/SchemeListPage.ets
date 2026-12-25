@@ -569,7 +569,7 @@ struct SchemeListPage {
             Column() {
               ForEach(this.schemeList, (scheme: LayoutScheme) => {
                 this.SchemeItem(scheme)
-              }, (scheme: LayoutScheme) => scheme.id)
+              }, (scheme: LayoutScheme) => `${scheme.id}#${scheme.name}#${scheme.updateTime}`)
             }
             .width("100%")
           }
